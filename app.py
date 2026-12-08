@@ -450,7 +450,9 @@ with tab3:
                     st.rerun()
                 except Error as e:
                     conn.rollback()
-                    if "Duplicate entry" in str(e) or "1062" in str(e):
+                    if e.errno == 1644 or "1644" in str(e):
+                        st.error(f"❌ {e.msg}")
+                    elif "Duplicate entry" in str(e) or "1062" in str(e):
                         st.error("❌ 單號重複，或違反複合主鍵 (po_id, product_id)（同一進貨單不可重複輸入相同商品）。")
                     else:
                         st.error(f"進貨失敗：{e}")
@@ -558,7 +560,9 @@ with tab4:
                     st.rerun()
                 except Error as e:
                     conn.rollback()
-                    if "CHECK" in str(e) or "3819" in str(e) or "4025" in str(e):
+                    if e.errno == 1644 or "1644" in str(e):
+                        st.error(f"❌ {e.msg}")
+                    elif "CHECK" in str(e) or "3819" in str(e) or "4025" in str(e):
                         st.error("❌ 庫存不足！資料庫的 CHECK (current_stock >= 0) 約束已自動阻擋此筆超賣交易。")
                     elif "Duplicate entry" in str(e) or "1062" in str(e):
                         st.error("❌ 單號重複，或違反複合主鍵 (so_id, product_id)（同一銷貨單不可重複輸入相同商品）。")
