@@ -559,6 +559,7 @@ with tab4:
                 except Error as e:
                     conn.rollback()
                     if "CHECK" in str(e) or "3819" in str(e) or "4025" in str(e):
+                        if "1644" in str(e) or "CHECK" in str(e) or "3819" in str(e) or "4025" in str(e):
                         st.error("❌ 庫存不足！資料庫的 CHECK (current_stock >= 0) 約束已自動阻擋此筆超賣交易。")
                     elif "Duplicate entry" in str(e) or "1062" in str(e):
                         st.error("❌ 單號重複，或違反複合主鍵 (so_id, product_id)（同一銷貨單不可重複輸入相同商品）。")
