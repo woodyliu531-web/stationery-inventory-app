@@ -1,5 +1,5 @@
 import os
-from datetime import date, datetime
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import mysql.connector
@@ -7,6 +7,18 @@ from mysql.connector import Error
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+
+TW_TZ = timezone(timedelta(hours=8))
+
+
+def now_tw():
+    """取得台灣標準時間 (UTC+8)。"""
+    return datetime.now(TW_TZ)
+
+
+def today_tw():
+    """取得台灣標準日期 (UTC+8)。"""
+    return now_tw().date()
 
 # ==========================================
 # 1. 頁面設定與資料庫連線（支援雲端 st.secrets 與本機 XAMPP 自動切換）
@@ -60,7 +72,13 @@ def get_db_config():
 
 def get_connection():
     cfg, _ = get_db_config()
-    return mysql.connector.connect(**cfg)
+    conn = mysql.connector.connect(**cfg)
+    cur = conn.cursor()
+    try:
+        cur.execute("SET time_zone = '+08:00'")
+    finally:
+        cur.close()
+    return conn
 
 
 def _convert_decimals(rows):
@@ -92,7 +110,7 @@ def run_query(query, params=None):
 _, db_mode_label = get_db_config()
 
 st.title("📦 文具進銷存資料庫系統")
-st.caption(f"3NF 關聯式架構・複合主鍵防重複・自動化 Trigger 與 CHECK 約束 ｜ 連線模式：{db_mode_label}")
+st.caption(f"3NF 關聯式架構・複合主鍵防重複・自動化 Trigger 與 CHECK 約束 ｜ 連線模式：{db_mode_label} ｜ 時區：台灣時間 (UTC+8)")
 
 # 啟動時驗證連線，若失敗提供清楚指引
 try:
@@ -374,7 +392,7 @@ with tab2:
                         conn = get_connection()
                         try:
                             cur = conn.cursor()
-                            ref_no = f"ADJ-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+                            ref_no = f"ADJ-{now_tw().strftime('%Y%m%d-%H%M%S')}"
                             cur.execute(
                                 "UPDATE products SET current_stock = current_stock + %s WHERE product_id = %s",
                                 (int(qty_delta), int(adj_row["product_id"])),
@@ -415,9 +433,9 @@ with tab3:
     else:
         with st.form("po_form"):
             c1, c2, c3 = st.columns(3)
-            po_no = c1.text_input("進貨單號", value=f"PO-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
+            po_no = c1.text_input("進貨單號", value=f"PO-{now_tw().strftime('%Y%m%d-%H%M%S')}")
             sup_name = c2.selectbox("供應商", list(sup_map.keys()))
-            po_date = c3.date_input("進貨日期", value=date.today())
+            po_date = c3.date_input("進貨日期", value=today_tw())
 
             c4, c5, c6 = st.columns(3)
             selected_prod = c4.selectbox("進貨商品", prod_labels)
@@ -524,10 +542,10 @@ with tab4:
     else:
         with st.form("so_form"):
             c1, c2, c3, c4 = st.columns(4)
-            so_no = c1.text_input("銷貨單號", value=f"SO-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
+            so_no = c1.text_input("銷貨單號", value=f"SO-{now_tw().strftime('%Y%m%d-%H%M%S')}")
             cus_name = c2.selectbox("客戶", list(cus_map.keys()))
             pay_method = c3.selectbox("付款方式", ["現金", "信用卡", "轉帳", "月結"])
-            so_date = c4.date_input("銷貨日期", value=date.today())
+            so_date = c4.date_input("銷貨日期", value=today_tw())
 
             c5, c6, c7 = st.columns(3)
             selected_prod2 = c5.selectbox("銷售商品", prod_labels2)
