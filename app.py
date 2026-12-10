@@ -104,6 +104,36 @@ def run_query(query, params=None):
         conn.close()
 
 
+def generate_next_doc_no(prefix, table, col, target_date, cur=None):
+    """
+    統一單號編碼規則：{前綴}-{YYYYMM}-{3碼當月遞增流水號}
+      • 進貨單：PO-YYYYMM-NNN（如 PO-202612-001）
+      • 銷貨單：SO-YYYYMM-NNN（如 SO-202612-001）
+      • 盤點單：CHK-YYYYMM-NNN（如 CHK-202612-001）
+    系統自動取當月最大流水號 + 1，固定鎖定格式不可手動修改，
+    並確保單據主表單號與 inventory_transactions.reference_no（關聯單號）100% 一致。
+    """
+    ym_prefix = f"{prefix}-{target_date.strftime('%Y%m')}-"
+    own_conn = None
+    if cur is None:
+        own_conn = get_connection()
+        cur = own_conn.cursor()
+    try:
+        cur.execute(f"SELECT {col} FROM {table} WHERE {col} LIKE %s", (f"{ym_prefix}%",))
+        max_seq = 0
+        for (doc_no,) in cur.fetchall():
+            if not doc_no:
+                continue
+            suffix = str(doc_no)[len(ym_prefix):]
+            if suffix.isdigit():
+                max_seq = max(max_seq, int(suffix))
+        return f"{ym_prefix}{max_seq + 1:03d}"
+    finally:
+        if own_conn is not None:
+            cur.close()
+            own_conn.close()
+
+
 # ==========================================
 # 2. 頂部標題、連線檢查與分頁選單
 # ==========================================
@@ -377,11 +407,18 @@ with tab2:
                 f"{r['料號']} - {r['品名']} (現有庫存: {int(r['目前庫存'])})"
                 for _, r in df_all_prod.iterrows()
             ]
+            preview_chk_no = generate_next_doc_no("CHK", "inventory_transactions", "reference_no", today_tw())
             with st.form("adjust_stock_form"):
-                ac1, ac2, ac3 = st.columns(3)
+                ac0, ac1, ac2, ac3 = st.columns([1.2, 2, 1.3, 1.5])
+                ac0.text_input(
+                    "盤點單號（系統固定）",
+                    value=preview_chk_no,
+                    disabled=True,
+                    help="編碼規則：CHK-YYYYMM-NNN（當月自動流水編號，直接作為流水帳關聯單號）",
+                )
                 sel_adj = ac1.selectbox("盤點商品", adj_labels)
                 adj_row = df_all_prod.iloc[adj_labels.index(sel_adj)]
-                qty_delta = ac2.number_input("庫存異動量（正數加庫存、負數扣庫存）", value=0, step=1)
+                qty_delta = ac2.number_input("庫存異動量（正加負扣）", value=0, step=1)
                 adj_remark = ac3.text_input("盤點備註", value="定期盤點人工校正")
                 adj_submit = st.form_submit_button("✅ 確認盤點調整")
 
@@ -392,7 +429,7 @@ with tab2:
                         conn = get_connection()
                         try:
                             cur = conn.cursor()
-                            ref_no = f"ADJ-{now_tw().strftime('%Y%m%d-%H%M%S')}"
+                            ref_no = generate_next_doc_no("CHK", "inventory_transactions", "reference_no", today_tw(), cur=cur)
                             cur.execute(
                                 "UPDATE products SET current_stock = current_stock + %s WHERE product_id = %s",
                                 (int(qty_delta), int(adj_row["product_id"])),
@@ -405,7 +442,7 @@ with tab2:
                                 (int(adj_row["product_id"]), int(qty_delta), ref_no, adj_remark.strip()),
                             )
                             conn.commit()
-                            st.success(f"已完成盤點調整（{ref_no}），異動量 {qty_delta:+d}。")
+                            st.success(f"已完成盤點調整（關聯單號：{ref_no}），異動量 {qty_delta:+d}。")
                             st.rerun()
                         except Error as e:
                             conn.rollback()
@@ -431,9 +468,16 @@ with tab3:
     if df_sup.empty or df_p.empty:
         st.warning("請先確認已有供應商與上架商品資料。")
     else:
+        preview_po_no = generate_next_doc_no("PO", "purchase_orders", "po_number", today_tw())
+        st.caption("單號編碼規則：`PO-YYYYMM-NNN`（系統依進貨月份自動流水編號，並與流水帳「關聯單號」完全一致）")
         with st.form("po_form"):
             c1, c2, c3 = st.columns(3)
-            po_no = c1.text_input("進貨單號", value=f"PO-{now_tw().strftime('%Y%m%d-%H%M%S')}")
+            c1.text_input(
+                "進貨單號（系統固定）",
+                value=preview_po_no,
+                disabled=True,
+                help="鎖定由系統依進貨日期自動配號（PO-YYYYMM-NNN），送出後自動同步至流水帳關聯單號",
+            )
             sup_name = c2.selectbox("供應商", list(sup_map.keys()))
             po_date = c3.date_input("進貨日期", value=today_tw())
 
@@ -448,12 +492,13 @@ with tab3:
                 conn = get_connection()
                 try:
                     cur = conn.cursor()
+                    po_no = generate_next_doc_no("PO", "purchase_orders", "po_number", po_date, cur=cur)
                     cur.execute(
                         """
                         INSERT INTO purchase_orders (po_number, supplier_id, order_date, status, notes)
                         VALUES (%s, %s, %s, '已入庫', %s)
                         """,
-                        (po_no.strip(), int(sup_map[sup_name]), po_date, notes.strip()),
+                        (po_no, int(sup_map[sup_name]), po_date, notes.strip()),
                     )
                     po_id = cur.lastrowid
                     cur.execute(
@@ -464,7 +509,7 @@ with tab3:
                         (po_id, int(prod_map[selected_prod]), int(qty), float(unit_cost)),
                     )
                     conn.commit()
-                    st.success(f"進貨單 {po_no} 已入庫！MySQL Trigger 已自動增加庫存 {qty} 件。")
+                    st.success(f"進貨單 {po_no} 已入庫！MySQL Trigger 已自動增加庫存 {qty} 件，並寫入關聯單號 {po_no} 流水帳。")
                     st.rerun()
                 except Error as e:
                     conn.rollback()
@@ -540,9 +585,16 @@ with tab4:
     if df_cus.empty or df_p2.empty:
         st.warning("請先確認已有客戶與上架商品資料。")
     else:
+        preview_so_no = generate_next_doc_no("SO", "sales_orders", "so_number", today_tw())
+        st.caption("單號編碼規則：`SO-YYYYMM-NNN`（系統依銷貨月份自動流水編號，並與流水帳「關聯單號」完全一致）")
         with st.form("so_form"):
             c1, c2, c3, c4 = st.columns(4)
-            so_no = c1.text_input("銷貨單號", value=f"SO-{now_tw().strftime('%Y%m%d-%H%M%S')}")
+            c1.text_input(
+                "銷貨單號（系統固定）",
+                value=preview_so_no,
+                disabled=True,
+                help="鎖定由系統依銷貨日期自動配號（SO-YYYYMM-NNN），送出後自動同步至流水帳關聯單號",
+            )
             cus_name = c2.selectbox("客戶", list(cus_map.keys()))
             pay_method = c3.selectbox("付款方式", ["現金", "信用卡", "轉帳", "月結"])
             so_date = c4.date_input("銷貨日期", value=today_tw())
@@ -558,12 +610,13 @@ with tab4:
                 conn = get_connection()
                 try:
                     cur = conn.cursor()
+                    so_no = generate_next_doc_no("SO", "sales_orders", "so_number", so_date, cur=cur)
                     cur.execute(
                         """
                         INSERT INTO sales_orders (so_number, customer_id, order_date, payment_method, status, notes)
                         VALUES (%s, %s, %s, %s, '已出貨', %s)
                         """,
-                        (so_no.strip(), int(cus_map[cus_name]), so_date, pay_method, so_notes.strip()),
+                        (so_no, int(cus_map[cus_name]), so_date, pay_method, so_notes.strip()),
                     )
                     so_id = cur.lastrowid
                     cur.execute(
@@ -574,7 +627,7 @@ with tab4:
                         (so_id, int(prod_map2[selected_prod2]), int(so_qty), float(unit_price)),
                     )
                     conn.commit()
-                    st.success(f"銷貨單 {so_no} 已出貨！MySQL Trigger 已自動扣減庫存 {so_qty} 件。")
+                    st.success(f"銷貨單 {so_no} 已出貨！MySQL Trigger 已自動扣減庫存 {so_qty} 件，並寫入關聯單號 {so_no} 流水帳。")
                     st.rerun()
                 except Error as e:
                     conn.rollback()
